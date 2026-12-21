@@ -269,9 +269,20 @@ function renderTile({ tile, P }, s, now) {
   P.station.textContent = data?.station?.name || s.name;
   P.filter.textContent = filterText(s, data);
 
+  // several screens at once: a tall tile shows as many trains as fit (at least "Trains shown")
+  let rows = s.rows || 6;
+  if (perPage() > 1) {
+    if ((s.theme || 'ratp') === 'ratp' && P.rList.clientHeight) {
+      const u = parseFloat(getComputedStyle(P.rList).fontSize) || 1;
+      rows = Math.max(rows, Math.min(12, Math.floor(P.rList.clientHeight / (8 * u))));
+    } else if (P.rows.clientHeight && P.rows.firstElementChild?.offsetHeight) {
+      // dark look: big first train + list rows of fixed height
+      rows = Math.max(rows, 1 + Math.min(24, Math.floor(P.rows.clientHeight / P.rows.firstElementChild.offsetHeight)));
+    }
+  }
   const deps = data ? applyFilters(s, data.departures)
     .filter((d) => Date.parse(d.expected || d.aimed) > now - 30000 || d.atStop)
-    .slice(0, s.rows || 6) : [];
+    .slice(0, rows) : [];
 
   renderAlerts(s, data, P);
   if ((s.theme || 'ratp') === 'ratp') { renderRatp(s, data, deps, now, P); return b; }
@@ -636,7 +647,9 @@ function renderAlerts(s, data, P) {
   const box = P.alerts;
   box.hidden = !list.length;
   box.dataset.sev = list[0]?.severity || '';
-  const text = list.map((a) => `<span class="al" data-sev="${esc(a.severity)}"><b>${esc(SEV_LABEL[a.severity] || a.cause || 'Info')}</b> ${esc(a.title)}${a.text && a.text !== a.title ? ` — ${esc(a.text)}` : ''}</span>`).join('<span class="al-sep">•</span>');
+  // the label (worst severity) stays put; only the messages scroll
+  P.alertsLabel.textContent = list.length ? SEV_LABEL[list[0].severity] || list[0].cause || 'Info' : '';
+  const text = list.map((a) => `<span class="al" data-sev="${esc(a.severity)}">${esc(a.title)}${a.text && a.text !== a.title ? ` — ${esc(a.text)}` : ''}</span>`).join('<span class="al-sep">•</span>');
   if (setHTML(P.alertsText, text)) {
     // restart the scroll only when the text changed; speed ~ 9 characters per second
     const el = P.alertsText;
