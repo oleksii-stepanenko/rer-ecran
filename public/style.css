@@ -250,3 +250,19 @@ fieldset .grow { flex: 1; min-width: 180px; }
 .al b { font-weight: 800; margin-right: .35rem; text-transform: uppercase; letter-spacing: .02em; }
 .al-sep { margin: 0 1.2rem; opacity: .6; }
 body[data-theme="ratp"] .alerts:not([data-sev="BLOQUANTE"]):not([data-sev="PERTURBEE"]) { background: var(--r-ink); }
+
+/* ---- refresh timers + usage estimate ---- */
+#timersBox .hint { flex-basis: 100%; }
+#timersBox[data-mode="server"] > label, #timersBox[data-mode="server"] > button { display: none; }
+#timersBox label input { width: 9rem; }
+#timersBox label.grow input { width: 100%; }
+.usage { flex-basis: 100%; font-size: 13px; color: #333; }
+.usage table { width: 100%; border-collapse: collapse; }
+.usage th, .usage td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; vertical-align: middle; }
+.usage td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage .bar { height: 8px; background: #eceef4; border-radius: 4px; overflow: hidden; min-width: 80px; }
+.usage .bar i { display: block; height: 100%; background: #2e7d32; }
+.usage tr.warn .bar i { background: #e8a200; }
+.usage tr.over .bar i { background: #b3121f; }
+.usage tr.over td.n { color: #b3121f; font-weight: 700; }
+.usage .note { color: #666; margin: 6px 0 0; }

@@ -1,5 +1,5 @@
 // RER platform screen — client
-import { createEngine } from './engine.js';
+import { createEngine, estimateUsage } from './engine.js';
 
 const $ = (id) => document.getElementById(id);
 const TZ = 'Europe/Paris';
@@ -411,6 +411,7 @@ function renderQueueList() {
     list.appendChild(el);
   });
   updateFilterOptions();
+  showUsage();
   // load data for every screen so direction/platform choices are populated
   state.screens.forEach((s) => fetchBoard(s).then(updateFilterOptions));
 }
@@ -476,7 +477,7 @@ function showStatus() {
   source.status().then((st) => {
     const left = Object.values(st.apis || {}).map((a) => `${a.name} ${a.remaining}/${a.limit}`).join(' · ');
     $('status').textContent = st.hasKey
-      ? `PRIM live${source.mode === 'server' ? ' (key on the server)' : ''} · calls left today: ${left}${st.usage.counted ? ' (counted by this browser)' : ''} · each station refreshes every ${st.minIntervalSeconds}s (${st.activeStations} in use) · ${st.knownMissions} missions known`
+      ? `PRIM live${source.mode === 'server' ? ' (key on the server)' : ''} · calls left today: ${left}${st.usage.counted ? ' (counted by this browser)' : ''} · ${st.minIntervalSeconds == null ? 'paused outside active hours' : `each station refreshes every ${st.minIntervalSeconds}s`} (${st.activeStations} in use) · ${st.knownMissions} missions known`
       : 'Demo mode: enter a PRIM API key below for real times';
   }).catch(() => {});
 }
@@ -519,6 +520,8 @@ function bindUI() {
   document.addEventListener('touchstart', wake, { passive: true });
   wake();
   $('apiSave').onclick = () => applyApiBox(false);
+  $('tmSave').onclick = () => applyApiBox(false);
+  document.querySelectorAll('.tm, #apiQuota').forEach((el) => el.addEventListener('input', showUsage));
   $('apiClear').onclick = () => applyApiBox(true);
   $('apiKey').addEventListener('keydown', (e) => { if (e.key === 'Enter') applyApiBox(false); });
   $('copyLink').onclick = async () => {
@@ -584,7 +587,7 @@ function renderAlerts(s, data) {
 const LS = { api: 'rer-ecran-api', quota: 'rer-ecran-quota', et: 'rer-ecran-et', missions: 'rer-ecran-missions' };
 const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* full or blocked */ } };
-const apiCfg = () => ({ key: '', quota: 1000, hours: '', ...lsGet(LS.api, {}) });
+const apiCfg = () => ({ key: '', quota: 1000, hours: '', active: 0, idle: 600, alertsMin: 10, etMin: 30, ...lsGet(LS.api, {}) });
 
 let source = { mode: 'demo', board: () => Promise.reject(new Error('loading')), status: () => Promise.resolve({ hasKey: false, usage: {} }) };
 let stationsData = null;
@@ -631,6 +634,11 @@ function makeBrowserSource() {
     apiKey: cfg.key,
     dailyQuota: +cfg.quota || 1000,
     activeHours: cfg.hours,
+    activeRefreshS: +cfg.active || 0,
+    idleRefreshS: +cfg.idle,
+    alertsMinS: +cfg.alertsMin * 60,
+    etMinS: +cfg.etMin * 60,
+    desserte: +cfg.etMin > 0,
     // calls made today with this key, shared by all tabs of this site (PRIM's own counters aren't readable here)
     counter: {
       calls: (api) => { const q = lsGet(LS.quota, {}); return (q.day === utcDay() && q.calls?.[api]) || 0; },
@@ -662,13 +670,61 @@ function makeBrowserSource() {
 function fillApiBox() {
   const cfg = apiCfg();
   $('apiBox').dataset.mode = source.mode;
+  $('timersBox').dataset.mode = source.mode;
   if (source.mode === 'server') {
     $('apiHint').textContent = 'The PRIM key is set on the server (.env), so nothing to enter here.';
+    $('tmHint').textContent = 'With the local server, the timers are set in .env: ACTIVE_HOURS, ACTIVE_REFRESH_SECONDS (0 = auto), IDLE_REFRESH_SECONDS (0 = none), ALERTS_MIN_SECONDS (0 = off), DESSERTE_MIN_SECONDS. Restart the server after a change.';
+    source.status().then((st) => { serverTimers = { ...st.timers, dailyQuota: st.apis?.sm?.limit ?? st.timers.dailyQuota }; showUsage(); }).catch(() => {});
     return;
   }
   $('apiKey').value = cfg.key;
   $('apiQuota').value = cfg.quota;
   $('apiHours').value = cfg.hours;
+  $('tmActive').value = cfg.active || '';
+  $('tmIdle').value = cfg.idle;
+  $('tmAlerts').value = cfg.alertsMin;
+  $('tmEt').value = cfg.etMin;
+  showUsage();
+}
+
+// timers as typed (not yet saved), in engine units
+let serverTimers = null;
+function typedTimers() {
+  if (source.mode === 'server') return serverTimers;
+  const n = (id, d) => { const v = $(id).value.trim(); return v === '' || !Number.isFinite(+v) ? d : Math.max(0, +v); };
+  return {
+    activeHours: $('apiHours').value.trim(),
+    activeRefreshS: n('tmActive', 0) ? Math.max(10, n('tmActive', 0)) : 0,
+    refreshS: 30,
+    idleRefreshS: n('tmIdle', 0),
+    alertsMinS: n('tmAlerts', 0) * 60,
+    etMinS: n('tmEt', 0) * 60,
+    dailyQuota: n('apiQuota', 1000) || 1000,
+  };
+}
+
+// estimated calls per day for the queue as it is, with the timers as typed
+function showUsage() {
+  const t = typedTimers();
+  if (!t) { setHTML($('usage'), ''); return; }
+  const stations = new Set(state.screens.map((x) => x.stop)).size;
+  const lineCount = new Set(state.screens.map((x) => x.line)).size;
+  const e = estimateUsage({ ...t, stations, lines: lineCount });
+  const fmtS = (x) => (x == null ? '—' : x >= 120 ? `${Math.round(x / 60)} min` : `${Math.round(x)} s`);
+  const q = t.dailyQuota;
+  const row = (name, n, sub, ceiling, fills) => {
+    const pct = Math.min(100, (n / q) * 100);
+    const cls = n > q ? 'over' : n > q * 0.85 && !fills ? 'warn' : ''; // "auto" is meant to use the whole quota
+    return `<tr class="${cls}"><td>${name}<br><small>${sub}</small></td><td class="n">${ceiling ? '≤ ' : ''}${n.toLocaleString('fr-FR')} / ${q.toLocaleString('fr-FR')}</td><td><div class="bar"><i style="width:${pct}%"></i></div></td></tr>`;
+  };
+  const activeTxt = e.activeHoursPerDay >= 24 ? 'all day' : `${+e.activeHoursPerDay.toFixed(2)} h of active hours`;
+  setHTML($('usage'), `<table>
+    <tr><th>API (each has its own daily quota)</th><th class="n">calls / day</th><th></th></tr>
+    ${row('Next trains — requête unitaire', e.sm, `${stations} station${stations > 1 ? 's' : ''} · ${activeTxt}: every ${fmtS(e.activeEvery)}${e.auto ? ' (auto)' : ''}${e.activeHoursPerDay < 24 ? ` · outside: ${e.idleEvery ? 'every ' + fmtS(e.idleEvery) : 'none'}` : ''}`, false, e.auto)}
+    ${row('Stop lists — requête globale', e.et, t.etMinS ? `${lineCount} line${lineCount > 1 ? 's' : ''} · at most every ${fmtS(t.etMinS)}, only while new missions appear` : 'off', true)}
+    ${row('Traffic messages — Perturbations', e.dis, t.alertsMinS ? `whole network in one call · every ${fmtS(t.alertsMinS)}` : 'off')}
+  </table>
+  <p class="note">For screens shown all day. A hidden tab or closed page makes no calls. ${e.sm > q ? '<b>Next trains would run out before the end of the day: lower the refresh rate, shorten the active hours or remove stations.</b>' : ''}</p>`);
 }
 
 function applyApiBox(clear) {
@@ -676,11 +732,15 @@ function applyApiBox(clear) {
   if (clear) cfg.key = '';
   else {
     cfg.key = $('apiKey').value.trim();
-    cfg.quota = Math.max(50, Math.round(+$('apiQuota').value || 1000));
-    cfg.hours = $('apiHours').value.trim();
+    const t = typedTimers();
+    cfg.quota = Math.max(50, Math.round(t.dailyQuota));
+    cfg.hours = t.activeHours;
+    cfg.active = t.activeRefreshS;
+    cfg.idle = t.idleRefreshS;
+    cfg.alertsMin = t.alertsMinS / 60;
+    cfg.etMin = t.etMinS / 60;
   }
-  if (cfg.key || cfg.quota !== 1000 || cfg.hours) lsSet(LS.api, cfg);
-  else localStorage.removeItem(LS.api);
+  lsSet(LS.api, cfg);
   makeBrowserSource();
   boards.clear();
   fillApiBox();

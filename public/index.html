@@ -76,10 +76,21 @@
       <legend>PRIM API key</legend>
       <p class="hint" id="apiHint">Live times need a free key from <a href="https://prim.iledefrance-mobilites.fr" target="_blank" rel="noopener">prim.iledefrance-mobilites.fr</a> (create an account, then subscribe to the real-time APIs). The key is kept only in this browser and is never put in shared links. Without a key the screens show demo data.</p>
       <label class="grow">Key <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="paste your PRIM key"></label>
-      <label>Calls per day <input id="apiQuota" type="number" min="50" max="1000000" step="1"></label>
-      <label class="grow">Active hours, Paris time <input id="apiHours" placeholder="all day, or 06:30-09:30,17:00-20:00"></label>
+      <label>Calls per day, per API <input id="apiQuota" type="number" min="50" max="1000000" step="1"></label>
       <button id="apiSave" class="primary">Save</button>
       <button id="apiClear">Forget key</button>
+    </fieldset>
+
+    <fieldset id="timersBox">
+      <legend>Refresh timers</legend>
+      <label class="grow">Active hours, Paris time <input class="tm" id="apiHours" placeholder="empty = all day, or 06:30-09:30,17:00-20:00"></label>
+      <label>Next trains, active hours (s) <input class="tm" id="tmActive" type="number" min="10" max="3600" step="1" placeholder="auto"></label>
+      <label>Next trains, outside (s) <input class="tm" id="tmIdle" type="number" min="0" max="86400" step="1" placeholder="0 = none"></label>
+      <label>Traffic messages (min) <input class="tm" id="tmAlerts" type="number" min="0" max="1440" step="1" placeholder="0 = off"></label>
+      <label>Stop lists, at most (min) <input class="tm" id="tmEt" type="number" min="0" max="1440" step="1" placeholder="0 = off"></label>
+      <button id="tmSave" class="primary">Save timers</button>
+      <p class="hint" id="tmHint">Next trains "auto" spreads the day's calls over the active hours (never faster than every 30 s). Outside active hours, traffic messages and stop lists also slow to the "outside" interval.</p>
+      <div class="usage" id="usage"></div>
     </fieldset>
 
     <div class="panel-foot">

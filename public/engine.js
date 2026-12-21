@@ -32,25 +32,54 @@ const parisMinutes = (t) => {
 const nextUtcMidnight = (t = Date.now()) => { const d = new Date(t); d.setUTCHours(24, 0, 0, 0); return d.getTime(); };
 
 /**
+ * Daily calls per API for given timers, assuming the screens are on (tab visible) all day.
+ *   stations = different stations in the queue, lines = different lines.
+ * sm (next trains) is exact for the timers; et (stop lists) is a ceiling, reached only while
+ * unknown missions keep appearing; dis (traffic messages) is exact.
+ */
+export function estimateUsage({ stations, lines, activeHours = '', activeRefreshS = 0, refreshS = 30, idleRefreshS = 600, etMinS = 1800, alertsMinS = 600, dailyQuota = 1000 }) {
+  const w = parseWindows(activeHours);
+  let activeMin = 0;
+  for (let m = 0; m < 1440; m++) if (w.some(([a, b]) => (a <= b ? m >= a && m < b : m >= a || m < b))) activeMin++;
+  const A = activeMin * 60, I = 86400 - A;
+  const per = (secs, every) => (every > 0 && Number.isFinite(every) ? secs / every : 0);
+  const idleOf = (sec) => (idleRefreshS ? Math.max(sec, idleRefreshS) : 0);
+  const smIdle = stations * per(I, idleRefreshS);
+  const auto = !(activeRefreshS > 0);
+  const activeEvery = A === 0 ? null
+    : auto ? Math.max(refreshS, (stations * A) / Math.max(1, dailyQuota - 5 - smIdle)) : activeRefreshS;
+  return {
+    activeHoursPerDay: A / 3600,
+    activeEvery, // seconds between two refreshes of one station during active hours
+    idleEvery: idleRefreshS || null,
+    auto,
+    sm: Math.round(stations * per(A, activeEvery) + smIdle),
+    et: etMinS ? Math.round(lines * (per(A, etMinS) + per(I, idleOf(etMinS)))) : 0,
+    dis: alertsMinS ? Math.round(per(A, alertsMinS) + per(I, idleOf(alertsMinS))) : 0,
+  };
+}
+
+/**
  * opts:
  *   stations      data/stations.json content
  *   missions      Map of learned patterns ("line|mission|destination" -> calls)
  *   apiKey        PRIM key ('' = demo)
  *   primBase      PRIM base URL
  *   dailyQuota    calls per day of this key *per API* (fallback when PRIM's headers can't be read)
- *   refreshS      fastest refresh of one station
- *   idleRefreshS  refresh outside active hours
+ *   refreshS      fastest automatic refresh of one station (floor of "auto")
+ *   activeRefreshS  fixed refresh during active hours, seconds (0 = auto: spread the quota)
+ *   idleRefreshS  refresh outside active hours, seconds (0 = none outside active hours)
  *   activeHours   "06:30-09:30,17:00-20:00" (Paris time); empty = all day
  *   etMinS        at most one estimated-timetable call per line per this many seconds
  *   desserte      learn served stations (true/false)
- *   alerts        fetch traffic messages (true/false); alertsMinS = seconds between two fetches
+ *   alerts        fetch traffic messages (true/false); alertsMinS = seconds between two fetches (0 = off)
  *   counter       { calls(api): number, add(api): void } — calls made today per API, when headers are unreadable
  *   etTried       { get(k): ms, set(k, ms) } — persisted, so reloads don't repeat the heavy calls
  *   onMissionsLearned()  called after new patterns were learned (to save them)
  */
 export function createEngine(opts) {
   const o = {
-    primBase: PRIM_BASE, dailyQuota: 1000, refreshS: 30, idleRefreshS: 600,
+    primBase: PRIM_BASE, dailyQuota: 1000, refreshS: 30, activeRefreshS: 0, idleRefreshS: 600,
     activeHours: '', etMinS: 1800, desserte: true, alerts: true, alertsMinS: 600, missions: new Map(), onMissionsLearned: () => {},
     ...opts,
   };
@@ -136,11 +165,16 @@ export function createEngine(opts) {
     for (const c of boardCache.values()) if (now - (c.lastWanted || 0) < 120_000) n++;
     return Math.max(n, 1);
   }
+  // Outside active hours everything slows to the idle interval (or stops when it is 0).
+  const slowed = (sec) => (isActiveNow() ? sec : o.idleRefreshS ? Math.max(sec, o.idleRefreshS) : Infinity);
   function minInterval() {
-    const perSec = budgetPerSecond();
-    let s = perSec > 0 ? activeStations() / perSec : (resetAt('sm') - Date.now()) / 1000;
-    if (!isActiveNow()) s = Math.max(s, o.idleRefreshS);
-    return Math.max(o.refreshS, s) * backoffFactor() * 1000;
+    let s;
+    if (o.activeRefreshS > 0) s = o.activeRefreshS;
+    else {
+      const perSec = budgetPerSecond();
+      s = Math.max(o.refreshS, perSec > 0 ? activeStations() / perSec : (resetAt('sm') - Date.now()) / 1000);
+    }
+    return slowed(s) * backoffFactor() * 1000;
   }
 
   async function getStopVisits(stopId) {
@@ -195,7 +229,7 @@ export function createEngine(opts) {
     let c = etCache.get(lineCode);
     if (!c) etCache.set(lineCode, (c = { journeys: new Map(), tried: o.etTried?.get(lineCode) || 0 }));
     if (c.pending) return c.pending;
-    if (c.tried && Date.now() - c.tried < o.etMinS * 1000 * backoffFactor('et')) return Promise.resolve();
+    if (c.tried && Date.now() - c.tried < slowed(o.etMinS) * 1000 * backoffFactor('et')) return Promise.resolve();
     if (remaining('et') <= 0) return Promise.resolve();
     c.tried = Date.now();
     o.etTried?.set(lineCode, c.tried);
@@ -240,7 +274,7 @@ export function createEngine(opts) {
     .replace(/\s+/g, ' ').trim();
   function fetchAlerts() {
     if (dis.pending) return dis.pending;
-    if (dis.tried && Date.now() - dis.tried < o.alertsMinS * 1000 * backoffFactor('dis')) return Promise.resolve();
+    if (dis.tried && Date.now() - dis.tried < slowed(o.alertsMinS) * 1000 * backoffFactor('dis')) return Promise.resolve();
     if (remaining('dis') <= 0) return Promise.resolve();
     dis.tried = Date.now();
     o.etTried?.set('_alerts', dis.tried);
@@ -375,7 +409,7 @@ export function createEngine(opts) {
       attach();
     }
     let alerts = null;
-    if (o.alerts) {
+    if (o.alerts && o.alertsMinS > 0) {
       const p = fetchAlerts();
       if (!dis.at) await Promise.race([p, new Promise((r) => setTimeout(r, 2500))]);
       alerts = dis.at ? alertsFor(line, station) : null;
@@ -399,11 +433,12 @@ export function createEngine(opts) {
       usage: { remaining: remaining('sm'), limit: usage.sm.limit ?? o.dailyQuota, counted: !!o.counter && !(usage.sm.remaining != null && usage.sm.resetAt > Date.now()) },
       activeNow: isActiveNow(),
       activeHours: o.activeHours || 'all day',
-      minIntervalSeconds: Math.round(minInterval() / 1000),
+      minIntervalSeconds: Number.isFinite(minInterval()) ? Math.round(minInterval() / 1000) : null, // null = paused (outside active hours)
       activeStations: activeStations(),
       knownMissions: missions.size,
       desserte: o.desserte,
-      alerts: o.alerts,
+      alerts: o.alerts && o.alertsMinS > 0,
+      timers: { activeHours: o.activeHours, activeRefreshS: o.activeRefreshS, refreshS: o.refreshS, idleRefreshS: o.idleRefreshS, etMinS: o.desserte ? o.etMinS : 0, alertsMinS: o.alerts ? o.alertsMinS : 0, dailyQuota: o.dailyQuota },
     };
   }
 

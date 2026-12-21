@@ -33,7 +33,17 @@ The workflow in `.github/workflows/pages.yml` publishes the `public/` folder on 
 2. In *Mon compte → Mes jetons d'authentification*, generate an API key.
 3. Paste it into the page's settings (web page), or put it in `.env` as `PRIM_API_KEY=...` (local server).
 
-In the web page, settings also has **Calls per day** (1,000 for a standard key) and **Active hours**. A browser can't read PRIM's quota headers, so the page counts its own calls per day, shared by all its tabs. If the same key is also used elsewhere, lower *Calls per day* to leave room for that.
+In the web page, settings also has **Calls per day, per API** (1,000 for a standard key) and **Refresh timers**:
+
+| Timer | Default | Meaning |
+|---|---|---|
+| Active hours, Paris time | all day | when you look at the screens, e.g. `07:00-09:30,17:30-20:00` |
+| Next trains, active hours | auto | seconds between two refreshes of a station; *auto* spreads the day's quota (never under 30 s) |
+| Next trains, outside | 600 s | refresh outside active hours; `0` = none |
+| Traffic messages | 10 min | `0` = off |
+| Stop lists, at most | 30 min | the served-stations download per line; `0` = off |
+
+Under the timers, a table shows the **estimated calls per day for each API** with the timers as typed and the stations in your queue, and turns red if a quota would run out. With the local server, the same timers are set in `.env` (see `.env.example`). A browser can't read PRIM's quota headers, so the page counts its own calls per day, shared by all its tabs. If the same key is also used elsewhere, lower *Calls per day* to leave room for that.
 
 ## Lines and looks
 

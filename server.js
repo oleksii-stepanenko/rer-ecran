@@ -20,6 +20,7 @@ if (existsSync(envFile)) {
   }
 }
 const env = process.env;
+const num = (k, d) => (env[k] != null && env[k].trim() !== '' && Number.isFinite(+env[k]) ? +env[k] : d); // keeps 0
 const API_KEY = env.PRIM_API_KEY || '';
 const PORT = +env.PORT || 3000;
 const HOST = env.HOST || '0.0.0.0'; // 127.0.0.1 to keep it on this computer only
@@ -35,13 +36,14 @@ const engine = createEngine({
   apiKey: API_KEY,
   primBase: env.PRIM_BASE_URL || PRIM_BASE,
   dailyQuota: +env.PRIM_DAILY_QUOTA || 1000, // fallback only: the real quota is read from PRIM's response headers
-  refreshS: +env.REFRESH_SECONDS || 30,
-  idleRefreshS: +env.IDLE_REFRESH_SECONDS || 600,
+  refreshS: num('REFRESH_SECONDS', 30),
+  activeRefreshS: num('ACTIVE_REFRESH_SECONDS', 0),     // 0 = auto
+  idleRefreshS: num('IDLE_REFRESH_SECONDS', 600),      // 0 = no refresh outside active hours
   activeHours: env.ACTIVE_HOURS || '',
-  etMinS: +env.DESSERTE_MIN_SECONDS || 1800,
+  etMinS: num('DESSERTE_MIN_SECONDS', 1800),
   desserte: (env.DESSERTE || 'on') !== 'off',
   alerts: (env.ALERTS || 'on') !== 'off',          // traffic messages ticker
-  alertsMinS: +env.ALERTS_MIN_SECONDS || 600,       // one network-wide call every 10 min = 144/day
+  alertsMinS: num('ALERTS_MIN_SECONDS', 600),         // one network-wide call every 10 min = 144/day; 0 = off
   // learned patterns are saved next to stations.json, so publishing public/ ships them too
   onMissionsLearned() {
     clearTimeout(saveTimer);
