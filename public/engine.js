@@ -150,7 +150,12 @@ export function createEngine(opts) {
           c.at = Date.now();
           c.err = null;
         })
-        .catch((e) => { c.err = e.message; })
+        .catch((e) => {
+          if (e.status) { c.err = e.message; return; }
+          // no answer at all (network down, DNS, TLS, timeout): PRIM didn't count it, so try again in 15 s
+          c.err = 'network error reaching PRIM, retrying';
+          c.tried = Date.now() - minInterval() + 15_000;
+        })
         .finally(() => { c.pending = null; });
     }
     if (!c.data && c.pending) await c.pending; // first load waits; later loads return the cached board
