@@ -9,28 +9,8 @@
 </head>
 <body>
 <main id="screen" class="screen">
-  <!-- RATP-style screen (light): header + list -->
-  <header class="r-top">
-    <div class="r-badges"><span class="r-rer" id="rMode">RER</span><span class="r-line" id="rLine">A</span></div>
-    <div class="r-title" id="rTitle"></div>
-    <div class="r-clock" id="rClock"></div>
-  </header>
-  <section class="r-list" id="rList"></section>
-
-  <!-- dark screen: header + big first train + rows -->
-  <header class="top">
-    <div class="line-badge" id="badge">A</div>
-    <div class="top-text">
-      <div class="station" id="station">—</div>
-      <div class="filter" id="filter"></div>
-    </div>
-    <div class="clock" id="clock">--:--</div>
-  </header>
-
-  <section class="first" id="first"><div class="f-left" id="fLeft"></div><div class="f-right" id="fRight"></div></section>
-  <section class="rows" id="rows"></section>
-
-  <div class="alerts" id="alerts" hidden><span class="al-icon" aria-hidden="true">!</span><div class="al-track"><div class="al-text" id="alertsText"></div></div></div>
+  <!-- 1 to 6 screens at once; each tile is filled from #tileTpl -->
+  <div class="grid" id="grid"></div>
 
   <footer class="bottom">
     <div class="queue" id="queue"></div>
@@ -68,7 +48,17 @@
 
     <fieldset>
       <legend>Rotation</legend>
-      <label>Seconds per screen <input id="dwell" type="number" min="3" max="600" step="1"></label>
+      <label>Screens at once
+        <select id="perPage">
+          <option value="1">1 (full screen)</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+        </select>
+      </label>
+      <label>Seconds per page <input id="dwell" type="number" min="3" max="600" step="1"></label>
       <label><input id="secondsClock" type="checkbox"> Show seconds on clock</label>
     </fieldset>
 
@@ -99,6 +89,33 @@
     </div>
   </div>
 </aside>
+
+<template id="tileTpl">
+<div class="cell"><section class="tile">
+  <!-- RATP-style screen (light): header + list -->
+  <header class="r-top">
+    <div class="r-badges"><span class="r-rer" data-r="rMode">RER</span><span class="r-line" data-r="rLine">A</span></div>
+    <div class="r-title" data-r="rTitle"></div>
+    <div class="r-clock" data-r="rClock"></div>
+  </header>
+  <section class="r-list" data-r="rList"></section>
+
+  <!-- dark screen: header + big first train + rows -->
+  <header class="top">
+    <div class="line-badge" data-r="badge">A</div>
+    <div class="top-text">
+      <div class="station" data-r="station">—</div>
+      <div class="filter" data-r="filter"></div>
+    </div>
+    <div class="clock" data-r="clock">--:--</div>
+  </header>
+
+  <section class="first" data-r="first"><div class="f-left" data-r="fLeft"></div><div class="f-right" data-r="fRight"></div></section>
+  <section class="rows" data-r="rows"></section>
+
+  <div class="alerts" data-r="alerts" hidden><span class="al-icon" aria-hidden="true">!</span><div class="al-track"><div class="al-text" data-r="alertsText"></div></div></div>
+</section></div>
+</template>
 
 <template id="itemTpl">
   <div class="qitem">

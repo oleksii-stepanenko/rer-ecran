@@ -11,6 +11,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 // ---------------- state ----------------
 const DEFAULT = {
   dwell: 15,
+  perPage: 1,
   secondsClock: true,
   screens: [
     // one physical platform screen = one station + one direction (all three share a single API call)
@@ -30,6 +31,7 @@ function sanitize(x) {
   const strList = (a) => (Array.isArray(a) ? [...new Set(a.map((x) => str(x)).filter(Boolean))].slice(0, 40) : []);
   return {
     dwell: Math.min(600, Math.max(3, +x.dwell || 15)),
+    perPage: Math.min(6, Math.max(1, Math.round(+x.perPage) || 1)),
     secondsClock: x.secondsClock !== false,
     screens: x.screens
       .filter((sc) => sc && /^[A-Z]$/.test(sc.line) && /^\d+$/.test(String(sc.stop)))
@@ -182,53 +184,105 @@ function missionBox(d) {
 
 const setHTML = (el, html) => { if (el._html === html) return false; el._html = html; el.innerHTML = html; return true; };
 
+// ---------------- tiles: 1 to 6 screens at once ----------------
+// The queue is shown page by page: page = state.perPage consecutive screens, idx = first screen of the page.
+const perPage = () => Math.max(1, Math.min(state.perPage || 1, state.screens.length || 1));
+const pageCount = () => Math.max(1, Math.ceil(state.screens.length / perPage()));
+// columns x rows for n tiles: wide window -> side by side first; tall window (portrait tablet) -> stacked first
+function gridShape(n) {
+  const wide = innerWidth >= innerHeight;
+  const [c, r] = { 1: [1, 1], 2: [2, 1], 3: [3, 1], 4: [2, 2], 5: [3, 2], 6: [3, 2] }[n] || [1, 1];
+  return wide ? [c, r] : [r, c];
+}
+const tiles = []; // { cell, tile, P: { rTitle, rList, ... } }
+function ensureTiles(n) {
+  const grid = $('grid');
+  while (tiles.length < n) {
+    const cell = $('tileTpl').content.firstElementChild.cloneNode(true);
+    const P = {};
+    cell.querySelectorAll('[data-r]').forEach((el) => { P[el.dataset.r] = el; });
+    grid.appendChild(cell);
+    tiles.push({ cell, tile: cell.querySelector('.tile'), P });
+  }
+  while (tiles.length > n) tiles.pop().cell.remove();
+  const [cols, rows] = gridShape(n);
+  grid.dataset.n = n;
+  grid.style.setProperty('--cols', cols);
+  grid.style.setProperty('--rows', rows);
+}
+
 function render() {
   const now = Date.now();
-  $('clock').textContent = fmtClock(new Date(now), state.secondsClock);
-  const s = state.screens[idx];
-  if (!s) {
-    $('station').textContent = 'No screens — press S to add one';
-    setHTML($('fLeft'), ''); setHTML($('fRight'), ''); setHTML($('rows'), ''); setHTML($('queue'), '');
+  const n = perPage();
+  ensureTiles(n);
+  if (!state.screens.length) {
+    const { tile, P } = tiles[0];
+    tile.dataset.theme = 'dark';
+    P.station.textContent = 'No screens — press S to add one';
+    P.clock.textContent = fmtClock(new Date(now), state.secondsClock);
+    setHTML(P.fLeft, ''); setHTML(P.fRight, ''); setHTML(P.rows, ''); setHTML($('queue'), ''); setHTML($('meta'), '');
+    P.alerts.hidden = true;
     return;
   }
-  document.body.dataset.line = s.line;
-  document.body.style.setProperty('--line', lineColor(s.line));
-  document.body.style.setProperty('--line-ink', inkFor(lineColor(s.line)));
-  $('rMode').textContent = lines[s.line]?.mode === 'Transilien' ? 'TRAIN' : 'RER';
-  $('rMode').classList.toggle('train', lines[s.line]?.mode === 'Transilien');
-  document.body.dataset.theme = s.theme || 'ratp';
-  $('badge').textContent = s.line;
-  $('rLine').textContent = s.line;
-  $('rClock').textContent = fmtClock(new Date(now), false);
+  const shown = [];
+  tiles.forEach((t, i) => {
+    const s = state.screens[idx + i];
+    t.cell.hidden = !s; // last page may not be full
+    if (s) shown.push({ s, b: renderTile(t, s, now) });
+  });
+
+  // the page chrome (footer, progress bar) takes the first screen's line and look
+  const s0 = shown[0].s;
+  document.body.dataset.theme = s0.theme || 'ratp';
+  document.body.style.setProperty('--line', lineColor(s0.line));
+  document.body.style.setProperty('--line-ink', inkFor(lineColor(s0.line)));
+
+  // queue dots: the screens on this page are highlighted
+  setHTML($('queue'), state.screens.map((x, i) =>
+    `<span class="dot ${i >= idx && i < idx + n ? 'on' : ''}" data-i="${i}"><b style="${badgeStyle(x.line)}">${esc(x.line)}</b>${esc(short(x.name))}${x.direction ? ' · via ' + esc(short(prettyName(x.direction))) : ''}${x.platforms?.length ? ' · v' + esc(x.platforms.join(',')) : ''}${x.destinations?.length ? ' · ' + x.destinations.length + ' dest.' : ''}</span>`).join(''));
+
+  // meta: demo flag, first error on the page, oldest update time on the page
+  const datas = shown.map((x) => x.b?.data);
+  const errs = shown.map(({ s, b }) => {
+    const e = b?.error || b?.data?.error || (s.alerts !== 'off' && b?.data?.alertsError ? `traffic info: ${b.data.alertsError}` : '');
+    return e && (n > 1 ? `${s.line}: ${e}` : e);
+  }).filter(Boolean);
+  const times = datas.map((d) => (d?.updatedAt ? Date.parse(d.updatedAt) : null));
+  const upd = times.every(Boolean) ? fmtClock(new Date(Math.min(...times)), true) : '—';
+  const err = errs[0] || '';
+  setHTML($('meta'), `${datas.some((d) => d?.demo) ? '<span class="demo">DÉMO · press S to enter a PRIM key</span> ' : ''}${err ? `<span class="err" title="${esc(errs.join('\n'))}">⚠ ${esc(err.slice(0, 60))}</span> ` : ''}MAJ ${upd}${n > 1 && pageCount() > 1 ? ` · page ${Math.floor(idx / n) + 1}/${pageCount()}` : ''}${paused ? ' · ⏸' : ''}`);
+}
+
+// one platform screen into one tile; returns its board
+function renderTile({ tile, P }, s, now) {
+  tile.dataset.theme = s.theme || 'ratp';
+  tile.style.setProperty('--line', lineColor(s.line));
+  tile.style.setProperty('--line-ink', inkFor(lineColor(s.line)));
+  P.clock.textContent = fmtClock(new Date(now), state.secondsClock);
+  P.rMode.textContent = lines[s.line]?.mode === 'Transilien' ? 'TRAIN' : 'RER';
+  P.rMode.classList.toggle('train', lines[s.line]?.mode === 'Transilien');
+  P.badge.textContent = s.line;
+  P.rLine.textContent = s.line;
+  P.rClock.textContent = fmtClock(new Date(now), false);
   const b = boards.get(keyOf(s));
   const data = b?.data;
-  $('station').textContent = data?.station?.name || s.name;
-  const f = filterText(s, data);
-  $('filter').textContent = f;
-
-  // queue dots
-  setHTML($('queue'), state.screens.map((x, i) =>
-    `<span class="dot ${i === idx ? 'on' : ''}" data-i="${i}"><b style="${badgeStyle(x.line)}">${esc(x.line)}</b>${esc(short(x.name))}${x.direction ? ' · via ' + esc(short(prettyName(x.direction))) : ''}${x.platforms?.length ? ' · v' + esc(x.platforms.join(',')) : ''}${x.destinations?.length ? ' · ' + x.destinations.length + ' dest.' : ''}</span>`).join(''));
-
-  // meta
-  const upd = data?.updatedAt ? fmtClock(new Date(data.updatedAt), true) : '—';
-  const err = b?.error || data?.error || (s.alerts !== 'off' && data?.alertsError ? `traffic info: ${data.alertsError}` : '');
-  setHTML($('meta'), `${data?.demo ? '<span class="demo">DÉMO · press S to enter a PRIM key</span> ' : ''}${err ? `<span class="err" title="${esc(err)}">⚠ ${esc(err.slice(0, 60))}</span> ` : ''}MAJ ${upd}${paused ? ' · ⏸' : ''}`);
+  P.station.textContent = data?.station?.name || s.name;
+  P.filter.textContent = filterText(s, data);
 
   const deps = data ? applyFilters(s, data.departures)
     .filter((d) => Date.parse(d.expected || d.aimed) > now - 30000 || d.atStop)
     .slice(0, s.rows || 6) : [];
 
-  renderAlerts(s, data);
-  if ((s.theme || 'ratp') === 'ratp') return renderRatp(s, data, deps, now);
+  renderAlerts(s, data, P);
+  if ((s.theme || 'ratp') === 'ratp') { renderRatp(s, data, deps, now, P); return b; }
 
   if (!data) {
-    setHTML($('fLeft'), `<div class="empty">Chargement…</div>`); setHTML($('fRight'), ''); setHTML($('rows'), '');
-    return;
+    setHTML(P.fLeft, `<div class="empty">Chargement…</div>`); setHTML(P.fRight, ''); setHTML(P.rows, '');
+    return b;
   }
   if (!deps.length) {
-    setHTML($('fLeft'), `<div class="empty">Aucun train annoncé</div>`); setHTML($('fRight'), ''); setHTML($('rows'), '');
-    return;
+    setHTML(P.fLeft, `<div class="empty">Aucun train annoncé</div>`); setHTML(P.fRight, ''); setHTML(P.rows, '');
+    return b;
   }
   const [d0, ...rest] = deps;
   const t0 = timeLabel(d0, s.timeStyle, now);
@@ -243,7 +297,7 @@ function render() {
       })()
     : stops && d0.status !== 'cancelled' ? `<div class="desserte-none">Desserte non communiquée</div>` : '';
 
-  setHTML($('fLeft'), `
+  setHTML(P.fLeft, `
       <div class="f-head">
         ${missionBox(d0)}
         <span class="f-dest">${esc(d0.destination)}</span>
@@ -255,9 +309,9 @@ function render() {
       </div>
       <div class="f-time ${t0.cls}">${t0.aimed ? `<s>${t0.aimed}</s> ` : ''}${t0.main}</div>`);
   // keyed on the train too, so the list restarts from the top when the next train changes
-  setHTML($('fRight'), s.stops === 'off' ? '' : `<div data-ref="${esc(d0.ref)}">${stopsHtml}</div>`);
+  setHTML(P.fRight, s.stops === 'off' ? '' : `<div data-ref="${esc(d0.ref)}">${stopsHtml}</div>`);
 
-  setHTML($('rows'), rest.map((d) => {
+  setHTML(P.rows, rest.map((d) => {
     const t = timeLabel(d, s.timeStyle, now);
     return `<div class="row ${t.cls}">
       ${missionBox(d)}
@@ -266,6 +320,7 @@ function render() {
       <span class="r-time">${t.aimed ? `<s>${t.aimed}</s> ` : ''}${t.main}</span>
     </div>`;
   }).join(''));
+  return b;
 }
 
 // ---------- RATP platform look (light screen, list of trains, black/yellow minute boxes) ----------
@@ -285,7 +340,7 @@ function ratpTime(d, s, now) {
   return `<b>${mins}</b><i>min</i>`;
 }
 
-function renderRatp(s, data, deps, now) {
+function renderRatp(s, data, deps, now, P) {
   // header: what this platform serves (custom text, or the destinations seen on it, most frequent first)
   let title = s.title;
   if (!title && data) {
@@ -293,14 +348,14 @@ function renderRatp(s, data, deps, now) {
     for (const d of applyFilters(s, data.departures)) count.set(d.destination, (count.get(d.destination) || 0) + 1);
     title = [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([n]) => titleName(n)).join(' • ');
   }
-  setHTML($('rTitle'), `<span class="r-dir">${esc(title || s.name)}</span><span class="r-station">${esc(data?.station?.name || s.name)}${s.direction ? ` · via ${esc(s.direction)}` : ''}${s.platforms?.length ? ` · voie ${esc(s.platforms.join(', '))}` : ''}</span>`);
+  setHTML(P.rTitle, `<span class="r-dir">${esc(title || s.name)}</span><span class="r-station">${esc(data?.station?.name || s.name)}${s.direction ? ` · via ${esc(s.direction)}` : ''}${s.platforms?.length ? ` · voie ${esc(s.platforms.join(', '))}` : ''}</span>`);
 
   if (!data || !deps.length) {
-    setHTML($('rList'), `<div class="r-empty">${data ? 'Aucun train annoncé' : 'Chargement…'}</div>`);
+    setHTML(P.rList, `<div class="r-empty">${data ? 'Aucun train annoncé' : 'Chargement…'}</div>`);
     return;
   }
   const showStops = s.stops === 'on';
-  setHTML($('rList'), deps.map((d, i) => {
+  setHTML(P.rList, deps.map((d, i) => {
     const stops = showStops && i === 0 && d.stops?.length
       ? `<div class="r-stops"><span>${d.stops.map(esc).join(' • ')}</span></div>` : '';
     return `<div class="r-row ${d.status === 'cancelled' ? 'cancelled' : ''}">
@@ -328,22 +383,31 @@ function filterText(s, data) {
 
 const short = (n = '') => n.length > 22 ? n.slice(0, 20) + '…' : n;
 
-// ---------------- rotation ----------------
+// ---------------- rotation (page by page) ----------------
+// go(i): show the page holding screen i
 function go(i) {
-  if (!state.screens.length) return;
-  idx = (i + state.screens.length) % state.screens.length;
+  const n = state.screens.length;
+  if (!n) { render(); return; }
+  const per = perPage();
+  i = ((i % n) + n) % n;
+  idx = Math.floor(i / per) * per;
   shownAt = Date.now();
-  const s = state.screens[idx];
-  fetchBoard(s).then(render);
+  state.screens.slice(idx, idx + per).forEach((s) => fetchBoard(s).then(render));
   render();
+}
+// step pages forward/back, wrapping around
+function goPage(delta) {
+  const per = perPage();
+  const pages = pageCount();
+  go((((Math.floor(idx / per) + delta) % pages) + pages) % pages * per);
 }
 
 function tick() {
-  const n = state.screens.length;
   const dwell = (state.dwell || 15) * 1000;
   const el = Date.now() - shownAt;
-  $('progress').style.width = n > 1 && !paused ? `${Math.min(100, (el / dwell) * 100)}%` : '0';
-  if (n > 1 && !paused && el >= dwell) go(idx + 1);
+  const rotating = pageCount() > 1 && !paused;
+  $('progress').style.width = rotating ? `${Math.min(100, (el / dwell) * 100)}%` : '0';
+  if (rotating && el >= dwell) goPage(1);
   render();
 }
 
@@ -351,9 +415,11 @@ async function poll() {
   const n = state.screens.length;
   // hidden tab = nobody looking: stop asking, the server then stops calling PRIM for these stations
   if (!n || document.hidden) return;
-  // current + next screen, so rotation is instant
-  const want = [state.screens[idx], state.screens[(idx + 1) % n]];
-  await Promise.all(want.map(fetchBoard));
+  // this page + the next one, so rotation is instant
+  const per = perPage();
+  const next = (Math.floor(idx / per) + 1) % pageCount() * per;
+  const want = new Set([...state.screens.slice(idx, idx + per), ...state.screens.slice(next, next + per)]);
+  await Promise.all([...want].map(fetchBoard));
   updateFilterOptions();
   render();
 }
@@ -467,6 +533,7 @@ function fillChips(box, values, picked, label) {
 function openSettings() {
   $('settings').hidden = false;
   $('dwell').value = state.dwell;
+  $('perPage').value = String(state.perPage || 1);
   $('secondsClock').checked = !!state.secondsClock;
   renderQueueList();
   fillApiBox();
@@ -502,6 +569,9 @@ function bindUI() {
   };
   $('addStation').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('addBtn').click(); });
   $('dwell').onchange = () => { state.dwell = Math.max(3, +$('dwell').value || 15); save(); };
+  $('perPage').onchange = () => { state.perPage = +$('perPage').value || 1; save(); go(idx); };
+  // the grid shape depends on the window's orientation
+  addEventListener('resize', () => { ensureTiles(perPage()); });
   $('secondsClock').onchange = () => { state.secondsClock = $('secondsClock').checked; save(); render(); };
   // full screen (Safari on iPad still needs the webkit-prefixed calls; iPhone has no full screen for pages)
   const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
@@ -536,8 +606,8 @@ function bindUI() {
   });
   document.addEventListener('keydown', (e) => {
     if (e.target.matches?.('input, select')) { if (e.key === 'Escape') e.target.blur(); return; }
-    if (e.key === 'ArrowRight') go(idx + 1);
-    else if (e.key === 'ArrowLeft') go(idx - 1);
+    if (e.key === 'ArrowRight') goPage(1);
+    else if (e.key === 'ArrowLeft') goPage(-1);
     else if (e.key === ' ') { paused = !paused; shownAt = Date.now(); render(); e.preventDefault(); }
     else if (e.key.toLowerCase() === 's') ($('settings').hidden ? openSettings() : ($('settings').hidden = true));
     else if (e.key === 'Escape') $('settings').hidden = true;
@@ -561,15 +631,15 @@ function toggleFullscreen() {
 // Like the band at the bottom of the real screens: active disruptions of this line (or this station),
 // worst first. It scrolls when longer than the screen.
 const SEV_LABEL = { BLOQUANTE: 'Trafic interrompu', PERTURBEE: 'Trafic perturbé', INFORMATION: 'Info' };
-function renderAlerts(s, data) {
+function renderAlerts(s, data, P) {
   const list = s.alerts === 'off' ? [] : data?.alerts || [];
-  const box = $('alerts');
+  const box = P.alerts;
   box.hidden = !list.length;
   box.dataset.sev = list[0]?.severity || '';
   const text = list.map((a) => `<span class="al" data-sev="${esc(a.severity)}"><b>${esc(SEV_LABEL[a.severity] || a.cause || 'Info')}</b> ${esc(a.title)}${a.text && a.text !== a.title ? ` — ${esc(a.text)}` : ''}</span>`).join('<span class="al-sep">•</span>');
-  if (setHTML($('alertsText'), text)) {
+  if (setHTML(P.alertsText, text)) {
     // restart the scroll only when the text changed; speed ~ 9 characters per second
-    const el = $('alertsText');
+    const el = P.alertsText;
     el.style.animation = 'none';
     requestAnimationFrame(() => {
       const long = el.scrollWidth > box.clientWidth - 40;

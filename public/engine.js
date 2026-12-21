@@ -199,7 +199,10 @@ export function createEngine(opts) {
         })
         .finally(() => { c.pending = null; });
     }
-    if (!c.data && c.pending) await c.pending; // first load waits; later loads return the cached board
+    // first load waits; a board older than a minute (nobody looked at it for a while) waits up to 3 s for the
+    // fresh one; otherwise the cached board is returned straight away and refreshed in the background
+    if (c.pending && !c.data) await c.pending;
+    else if (c.pending && Date.now() - c.at > 60_000) await Promise.race([c.pending, new Promise((r) => setTimeout(r, 3000))]);
     return c;
   }
 
