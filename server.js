@@ -35,12 +35,13 @@ const engine = createEngine({
   apiKey: API_KEY,
   primBase: env.PRIM_BASE_URL || PRIM_BASE,
   dailyQuota: +env.PRIM_DAILY_QUOTA || 1000, // fallback only: the real quota is read from PRIM's response headers
-  reserve: +env.QUOTA_RESERVE || 30,
   refreshS: +env.REFRESH_SECONDS || 30,
   idleRefreshS: +env.IDLE_REFRESH_SECONDS || 600,
   activeHours: env.ACTIVE_HOURS || '',
   etMinS: +env.DESSERTE_MIN_SECONDS || 1800,
   desserte: (env.DESSERTE || 'on') !== 'off',
+  alerts: (env.ALERTS || 'on') !== 'off',          // traffic messages ticker
+  alertsMinS: +env.ALERTS_MIN_SECONDS || 600,       // one network-wide call every 10 min = 144/day
   // learned patterns are saved next to stations.json, so publishing public/ ships them too
   onMissionsLearned() {
     clearTimeout(saveTimer);

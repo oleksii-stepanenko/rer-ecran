@@ -14,9 +14,9 @@ const DEFAULT = {
   secondsClock: true,
   screens: [
     // one physical platform screen = one station + one direction (all three share a single API call)
-    { line: 'A', stop: '45102', name: 'Châtelet - Les Halles', direction: 'Paris Gare de Lyon', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', title: '' },
-    { line: 'A', stop: '45102', name: 'Châtelet - Les Halles', direction: 'Auber', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', title: '' },
-    { line: 'B', stop: '45102', name: 'Châtelet - Les Halles', direction: '', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', title: '' },
+    { line: 'A', stop: '45102', name: 'Châtelet - Les Halles', direction: 'Paris Gare de Lyon', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', alerts: 'on', title: '' },
+    { line: 'A', stop: '45102', name: 'Châtelet - Les Halles', direction: 'Auber', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', alerts: 'on', title: '' },
+    { line: 'B', stop: '45102', name: 'Châtelet - Les Halles', direction: '', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', alerts: 'on', title: '' },
   ],
 };
 
@@ -43,6 +43,7 @@ function sanitize(x) {
         rows: Math.min(12, Math.max(2, +sc.rows || 6)),
         theme: sc.theme === 'dark' ? 'dark' : 'ratp',
         stops: ['on', 'off'].includes(sc.stops) ? sc.stops : 'auto',
+        alerts: sc.alerts === 'off' ? 'off' : 'on',
         title: str(sc.title, 120),
       })),
   };
@@ -179,7 +180,7 @@ function missionBox(d) {
   return `<span class="mission">${esc(d.mission || '····')}</span>`;
 }
 
-const setHTML = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };
+const setHTML = (el, html) => { if (el._html === html) return false; el._html = html; el.innerHTML = html; return true; };
 
 function render() {
   const now = Date.now();
@@ -218,6 +219,7 @@ function render() {
     .filter((d) => Date.parse(d.expected || d.aimed) > now - 30000 || d.atStop)
     .slice(0, s.rows || 6) : [];
 
+  renderAlerts(s, data);
   if ((s.theme || 'ratp') === 'ratp') return renderRatp(s, data, deps, now);
 
   if (!data) {
@@ -472,8 +474,9 @@ function openSettings() {
 
 function showStatus() {
   source.status().then((st) => {
+    const left = Object.values(st.apis || {}).map((a) => `${a.name} ${a.remaining}/${a.limit}`).join(' · ');
     $('status').textContent = st.hasKey
-      ? `PRIM live${source.mode === 'server' ? ' (key on the server)' : ''} · ${st.usage.remaining ?? '?'} / ${st.usage.limit ?? '?'} calls left today${st.usage.counted ? ' (counted by this browser)' : ''} · each station refreshes every ${st.minIntervalSeconds}s (${st.activeStations} in use) · ${st.knownMissions} missions known`
+      ? `PRIM live${source.mode === 'server' ? ' (key on the server)' : ''} · calls left today: ${left}${st.usage.counted ? ' (counted by this browser)' : ''} · each station refreshes every ${st.minIntervalSeconds}s (${st.activeStations} in use) · ${st.knownMissions} missions known`
       : 'Demo mode: enter a PRIM API key below for real times';
   }).catch(() => {});
 }
@@ -492,7 +495,7 @@ function bindUI() {
     $('addStation').setCustomValidity('');
     // RER A/B: RATP-style screens; RER C/D/E and Transilien stations mostly have SNCF screens (dark, clock times)
     const ratp = line === 'A' || line === 'B';
-    state.screens.push({ line, stop: st.id, name: st.name, direction: '', platform: '', destinations: [], platforms: [], timeStyle: ratp ? 'min' : 'clock', rows: 6, theme: ratp ? 'ratp' : 'dark', stops: 'auto', title: '' });
+    state.screens.push({ line, stop: st.id, name: st.name, direction: '', platform: '', destinations: [], platforms: [], timeStyle: ratp ? 'min' : 'clock', rows: 6, theme: ratp ? 'ratp' : 'dark', stops: 'auto', alerts: 'on', title: '' });
     $('addStation').value = '';
     save(); renderQueueList(); go(state.screens.length - 1);
   };
@@ -551,6 +554,29 @@ function toggleFullscreen() {
   Promise.resolve(p).catch(() => {});
 }
 
+// ---------------- traffic messages ticker ----------------
+// Like the band at the bottom of the real screens: active disruptions of this line (or this station),
+// worst first. It scrolls when longer than the screen.
+const SEV_LABEL = { BLOQUANTE: 'Trafic interrompu', PERTURBEE: 'Trafic perturbé', INFORMATION: 'Info' };
+function renderAlerts(s, data) {
+  const list = s.alerts === 'off' ? [] : data?.alerts || [];
+  const box = $('alerts');
+  box.hidden = !list.length;
+  box.dataset.sev = list[0]?.severity || '';
+  const text = list.map((a) => `<span class="al" data-sev="${esc(a.severity)}"><b>${esc(SEV_LABEL[a.severity] || a.cause || 'Info')}</b> ${esc(a.title)}${a.text && a.text !== a.title ? ` — ${esc(a.text)}` : ''}</span>`).join('<span class="al-sep">•</span>');
+  if (setHTML($('alertsText'), text)) {
+    // restart the scroll only when the text changed; speed ~ 9 characters per second
+    const el = $('alertsText');
+    el.style.animation = 'none';
+    requestAnimationFrame(() => {
+      const long = el.scrollWidth > box.clientWidth - 40;
+      el.classList.toggle('scroll', long);
+      el.style.animation = '';
+      if (long) el.style.animationDuration = `${Math.max(20, el.textContent.length / 9)}s`;
+    });
+  }
+}
+
 // ---------------- data source ----------------
 // "server": the local Node server holds the key (.env) and calls PRIM; the browser never sees the key.
 // "browser": static hosting (GitHub Pages) or a server without a key: this page calls PRIM itself
@@ -607,8 +633,13 @@ function makeBrowserSource() {
     activeHours: cfg.hours,
     // calls made today with this key, shared by all tabs of this site (PRIM's own counters aren't readable here)
     counter: {
-      calls: () => { const q = lsGet(LS.quota, {}); return q.day === utcDay() ? q.calls : 0; },
-      add: () => { const q = lsGet(LS.quota, {}); lsSet(LS.quota, { day: utcDay(), calls: (q.day === utcDay() ? q.calls : 0) + 1 }); },
+      calls: (api) => { const q = lsGet(LS.quota, {}); return (q.day === utcDay() && q.calls?.[api]) || 0; },
+      add: (api) => {
+        const q = lsGet(LS.quota, {});
+        const calls = q.day === utcDay() && typeof q.calls === 'object' ? q.calls : {};
+        calls[api] = (calls[api] || 0) + 1;
+        lsSet(LS.quota, { day: utcDay(), calls });
+      },
     },
     // the heavy per-line call is remembered across reloads
     etTried: {

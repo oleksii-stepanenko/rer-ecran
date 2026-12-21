@@ -37,21 +37,21 @@ const nextUtcMidnight = (t = Date.now()) => { const d = new Date(t); d.setUTCHou
  *   missions      Map of learned patterns ("line|mission|destination" -> calls)
  *   apiKey        PRIM key ('' = demo)
  *   primBase      PRIM base URL
- *   dailyQuota    calls per day of this key (fallback when PRIM's headers can't be read)
- *   reserve       calls kept aside for learning missions
+ *   dailyQuota    calls per day of this key *per API* (fallback when PRIM's headers can't be read)
  *   refreshS      fastest refresh of one station
  *   idleRefreshS  refresh outside active hours
  *   activeHours   "06:30-09:30,17:00-20:00" (Paris time); empty = all day
  *   etMinS        at most one estimated-timetable call per line per this many seconds
  *   desserte      learn served stations (true/false)
- *   counter       { calls(): number, add(): void } — calls made today by this key, when headers are unreadable
- *   etTried       { get(line): ms, set(line, ms) } — persisted, so reloads don't repeat the heavy call
+ *   alerts        fetch traffic messages (true/false); alertsMinS = seconds between two fetches
+ *   counter       { calls(api): number, add(api): void } — calls made today per API, when headers are unreadable
+ *   etTried       { get(k): ms, set(k, ms) } — persisted, so reloads don't repeat the heavy calls
  *   onMissionsLearned()  called after new patterns were learned (to save them)
  */
 export function createEngine(opts) {
   const o = {
-    primBase: PRIM_BASE, dailyQuota: 1000, reserve: 30, refreshS: 30, idleRefreshS: 600,
-    activeHours: '', etMinS: 1800, desserte: true, missions: new Map(), onMissionsLearned: () => {},
+    primBase: PRIM_BASE, dailyQuota: 1000, refreshS: 30, idleRefreshS: 600,
+    activeHours: '', etMinS: 1800, desserte: true, alerts: true, alertsMinS: 600, missions: new Map(), onMissionsLearned: () => {},
     ...opts,
   };
   const STATIONS = o.stations;
@@ -79,43 +79,50 @@ export function createEngine(opts) {
   }
 
   // ---- quota ----
+  // Each PRIM API has its own daily quota (1,000 calls on a standard key):
+  //   sm  = stop-monitoring        ("Prochains passages – requête unitaire": next trains at one station)
+  //   et  = estimated-timetable    ("Prochains passages – requête globale": all trains of a line)
+  //   dis = disruptions_bulk       ("Perturbations": traffic messages, whole network)
   // On a server PRIM's x-ratelimit-* headers give the real numbers. A browser can't read them (PRIM doesn't
   // expose them to pages), so there the calls are counted locally per UTC day.
-  const usage = { calls: 0, errors: 0, last429: 0, limit: null, remaining: null, resetAt: null, counted: false };
-  function readQuota(h) {
+  const API_NAMES = { sm: 'next trains (unitary)', et: 'line stop lists (global)', dis: 'traffic messages' };
+  const usage = Object.fromEntries(Object.keys(API_NAMES).map((k) => [k, { calls: 0, errors: 0, last429: 0, limit: null, remaining: null, resetAt: null }]));
+  function readQuota(u, h) {
     const rem = h.get('x-ratelimit-remaining-day') ?? h.get('ratelimit-remaining');
     const lim = h.get('x-ratelimit-limit-day') ?? h.get('ratelimit-limit');
     const reset = h.get('ratelimit-reset');
-    if (rem != null && rem !== '') usage.remaining = +rem;
-    if (lim != null && lim !== '') usage.limit = +lim;
-    if (reset != null && reset !== '') usage.resetAt = Date.now() + +reset * 1000;
+    if (rem != null && rem !== '') u.remaining = +rem;
+    if (lim != null && lim !== '') u.limit = +lim;
+    if (reset != null && reset !== '') u.resetAt = Date.now() + +reset * 1000;
   }
-  function remaining() {
-    if (usage.remaining != null && usage.resetAt > Date.now()) return usage.remaining;
-    if (o.counter) { usage.counted = true; return Math.max(0, o.dailyQuota - o.counter.calls()); }
-    return usage.remaining ?? o.dailyQuota;
+  function remaining(api) {
+    const u = usage[api];
+    if (u.remaining != null && u.resetAt > Date.now()) return u.remaining;
+    if (o.counter) return Math.max(0, o.dailyQuota - o.counter.calls(api));
+    return o.dailyQuota;
   }
-  const resetAt = () => (usage.resetAt > Date.now() ? usage.resetAt : nextUtcMidnight());
+  const resetAt = (api = 'sm') => (usage[api].resetAt > Date.now() ? usage[api].resetAt : nextUtcMidnight());
   function budgetPerSecond() {
-    const usable = remaining() - o.reserve;
+    const usable = remaining('sm') - 5;
     if (usable <= 0) return 0;
-    return usable / Math.max(activeSecondsUntil(resetAt()), 60);
+    return usable / Math.max(activeSecondsUntil(resetAt('sm')), 60);
   }
-  const backoffFactor = () => (Date.now() - usage.last429 < 300_000 ? 4 : 1);
+  const backoffFactor = (api = 'sm') => (Date.now() - usage[api].last429 < 300_000 ? 4 : 1);
 
-  async function prim(pathAndQuery) {
-    usage.calls++;
-    o.counter?.add();
+  async function prim(api, pathAndQuery) {
+    const u = usage[api];
+    u.calls++;
+    o.counter?.add(api);
     const r = await fetch(`${o.primBase}/${pathAndQuery}`, {
-      headers: { apikey: o.apiKey, Accept: 'application/json' },
+      headers: { apikey: o.apiKey, Accept: 'application/json', 'Accept-Language': 'fr-FR,fr' },
       signal: AbortSignal.timeout(30000),
     });
-    readQuota(r.headers);
-    if (r.status === 429) { usage.last429 = Date.now(); usage.remaining = 0; usage.resetAt ??= nextUtcMidnight(); }
+    readQuota(u, r.headers);
+    if (r.status === 429) { u.last429 = Date.now(); u.remaining = 0; u.resetAt ??= nextUtcMidnight(); }
     if (!r.ok) {
-      usage.errors++;
+      u.errors++;
       const body = (await r.text()).slice(0, 300);
-      const msg = r.status === 401 || r.status === 403 ? 'PRIM refused the API key' : r.status === 429 ? 'PRIM daily quota used up' : `PRIM HTTP ${r.status}: ${body}`;
+      const msg = r.status === 401 || r.status === 403 ? `PRIM refused the API key (${API_NAMES[api]})` : r.status === 429 ? `PRIM daily quota used up (${API_NAMES[api]})` : `PRIM HTTP ${r.status}: ${body}`;
       throw Object.assign(new Error(msg), { status: r.status });
     }
     return r.json();
@@ -131,7 +138,7 @@ export function createEngine(opts) {
   }
   function minInterval() {
     const perSec = budgetPerSecond();
-    let s = perSec > 0 ? activeStations() / perSec : (resetAt() - Date.now()) / 1000;
+    let s = perSec > 0 ? activeStations() / perSec : (resetAt('sm') - Date.now()) / 1000;
     if (!isActiveNow()) s = Math.max(s, o.idleRefreshS);
     return Math.max(o.refreshS, s) * backoffFactor() * 1000;
   }
@@ -141,9 +148,9 @@ export function createEngine(opts) {
     if (!c) boardCache.set(stopId, (c = {}));
     c.lastWanted = Date.now();
     const due = !c.tried || Date.now() - c.tried >= minInterval();
-    if (due && !c.pending && (remaining() > 0 || !c.data)) {
+    if (due && !c.pending && (remaining('sm') > 0 || !c.data)) {
       c.tried = Date.now();
-      c.pending = prim(`stop-monitoring?MonitoringRef=${encodeURIComponent(`STIF:StopArea:SP:${stopId}:`)}`)
+      c.pending = prim('sm', `stop-monitoring?MonitoringRef=${encodeURIComponent(`STIF:StopArea:SP:${stopId}:`)}`)
         .then((j) => {
           const del = list(j?.Siri?.ServiceDelivery?.StopMonitoringDelivery);
           c.data = del.flatMap((d) => list(d?.MonitoredStopVisit));
@@ -188,11 +195,11 @@ export function createEngine(opts) {
     let c = etCache.get(lineCode);
     if (!c) etCache.set(lineCode, (c = { journeys: new Map(), tried: o.etTried?.get(lineCode) || 0 }));
     if (c.pending) return c.pending;
-    if (c.tried && Date.now() - c.tried < o.etMinS * 1000 * backoffFactor()) return Promise.resolve();
-    if (remaining() <= 2) return Promise.resolve(); // the reserve is kept for this
+    if (c.tried && Date.now() - c.tried < o.etMinS * 1000 * backoffFactor('et')) return Promise.resolve();
+    if (remaining('et') <= 0) return Promise.resolve();
     c.tried = Date.now();
     o.etTried?.set(lineCode, c.tried);
-    c.pending = prim(`estimated-timetable?LineRef=${encodeURIComponent(line.lineRef)}`)
+    c.pending = prim('et', `estimated-timetable?LineRef=${encodeURIComponent(line.lineRef)}`)
       .then((j) => {
         const journeys = new Map();
         let learned = 0;
@@ -222,6 +229,72 @@ export function createEngine(opts) {
       .catch((e) => { c.err = e.message; })
       .finally(() => { c.pending = null; });
     return c.pending;
+  }
+
+  // ---- traffic messages (disruptions_bulk: one call covers the whole network) ----
+  const dis = { at: 0, tried: o.etTried?.get('_alerts') || 0, pending: null, byLine: new Map(), err: null };
+  const decode = (t = '') => t
+    .replace(/<br\s*\/?>|<\/p>|<\/li>/gi, ' ').replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ').trim();
+  function fetchAlerts() {
+    if (dis.pending) return dis.pending;
+    if (dis.tried && Date.now() - dis.tried < o.alertsMinS * 1000 * backoffFactor('dis')) return Promise.resolve();
+    if (remaining('dis') <= 0) return Promise.resolve();
+    dis.tried = Date.now();
+    o.etTried?.set('_alerts', dis.tried);
+    dis.pending = prim('dis', 'disruptions_bulk/disruptions/v2')
+      .then((j) => {
+        const byId = new Map(list(j?.disruptions).map((d) => [d.id, d]));
+        const byLine = new Map(); // "C01742" -> { line: Set(ids), stops: Map(zda -> Set(ids)) }
+        for (const l of list(j?.lines)) {
+          const code = String(l.id || '').match(/C\d{5}/)?.[0];
+          if (!code) continue;
+          const e = { line: new Set(), stops: new Map(), all: byId };
+          for (const io of list(l.impactedObjects)) {
+            const ids = list(io.disruptionIds);
+            if (io.type === 'line') ids.forEach((x) => e.line.add(x));
+            const zda = String(io.id || '').match(/StopPlace:(\d+)/)?.[1];
+            if (zda) { const set = e.stops.get(zda) || new Set(); ids.forEach((x) => set.add(x)); e.stops.set(zda, set); }
+          }
+          byLine.set(code, e);
+        }
+        dis.byLine = byLine;
+        dis.at = Date.now();
+        dis.err = null;
+      })
+      .catch((e) => { dis.err = e.message; })
+      .finally(() => { dis.pending = null; });
+    return dis.pending;
+  }
+  // PRIM periods are Paris local time, "20261221T042643"
+  const parisStamp = () => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date()).map((x) => [x.type, x.value]));
+    return `${p.year}${p.month}${p.day}T${p.hour}${p.minute}${p.second}`;
+  };
+  const SEVERITY = { BLOQUANTE: 3, PERTURBEE: 2, INFORMATION: 1 };
+  function alertsFor(line, station) {
+    const code = line.lineRef.match(/C\d{5}/)?.[0];
+    const e = dis.byLine.get(code);
+    if (!e) return [];
+    const ids = new Set([...e.line, ...(e.stops.get(station.id) || [])]);
+    const now = parisStamp();
+    const out = [];
+    for (const id of ids) {
+      const d = e.all.get(id);
+      if (!d || !list(d.applicationPeriods).some((p) => p.begin <= now && now <= p.end)) continue;
+      out.push({
+        id,
+        severity: String(d.severity || '').toUpperCase(), // BLOQUANTE (service stopped) | PERTURBEE | INFORMATION
+        cause: d.cause || '',
+        title: decode(d.title),
+        text: decode(d.message || d.shortMessage),
+        here: e.stops.get(station.id)?.has(id) || false,
+      });
+    }
+    return out.sort((a, b) => (SEVERITY[b.severity] || 0) - (SEVERITY[a.severity] || 0) || b.here - a.here);
   }
 
   function stopsAfter(calls, station) {
@@ -301,12 +374,19 @@ export function createEngine(opts) {
       if (!etCache.get(lineCode)?.at) await Promise.race([p, new Promise((r) => setTimeout(r, 2500))]);
       attach();
     }
+    let alerts = null;
+    if (o.alerts) {
+      const p = fetchAlerts();
+      if (!dis.at) await Promise.race([p, new Promise((r) => setTimeout(r, 2500))]);
+      alerts = dis.at ? alertsFor(line, station) : null;
+    }
     return {
       line: lineCode,
       station: { id: station.id, name: station.name },
       updatedAt: c.at ? new Date(c.at).toISOString() : null,
       nextRefreshSeconds: Math.round(minInterval() / 1000),
       error: c.err || null,
+      alerts,
       departures,
     };
   }
@@ -314,17 +394,20 @@ export function createEngine(opts) {
   function status() {
     return {
       hasKey: !!o.apiKey,
-      usage: { ...usage, remaining: remaining(), limit: usage.limit ?? o.dailyQuota, resetAt: resetAt() },
+      // per API: { name, calls, remaining, limit, resetAt }; usage.remaining/limit = next trains (the one that sets the pace)
+      apis: Object.fromEntries(Object.entries(usage).map(([k, u]) => [k, { name: API_NAMES[k], calls: u.calls, errors: u.errors, remaining: remaining(k), limit: u.limit ?? o.dailyQuota, resetAt: resetAt(k) }])),
+      usage: { remaining: remaining('sm'), limit: usage.sm.limit ?? o.dailyQuota, counted: !!o.counter && !(usage.sm.remaining != null && usage.sm.resetAt > Date.now()) },
       activeNow: isActiveNow(),
       activeHours: o.activeHours || 'all day',
       minIntervalSeconds: Math.round(minInterval() / 1000),
       activeStations: activeStations(),
       knownMissions: missions.size,
       desserte: o.desserte,
+      alerts: o.alerts,
     };
   }
 
-  return { board, status, prim, demoBoard: (l, s) => ({ line: l, ...demoBoard(lookup(l, s)) }) };
+  return { board, status, prim: (path) => prim('sm', path), demoBoard: (l, s) => ({ line: l, ...demoBoard(lookup(l, s)) }) };
 }
 
 // ---- demo data (no API key) ----
