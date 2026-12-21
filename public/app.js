@@ -212,7 +212,7 @@ function render() {
 
   // meta
   const upd = data?.updatedAt ? fmtClock(new Date(data.updatedAt), true) : '—';
-  const err = b?.error || data?.error;
+  const err = b?.error || data?.error || (s.alerts !== 'off' && data?.alertsError ? `traffic info: ${data.alertsError}` : '');
   setHTML($('meta'), `${data?.demo ? '<span class="demo">DÉMO · press S to enter a PRIM key</span> ' : ''}${err ? `<span class="err" title="${esc(err)}">⚠ ${esc(err.slice(0, 60))}</span> ` : ''}MAJ ${upd}${paused ? ' · ⏸' : ''}`);
 
   const deps = data ? applyFilters(s, data.departures)

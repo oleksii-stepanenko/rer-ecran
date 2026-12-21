@@ -229,7 +229,10 @@ export function createEngine(opts) {
     let c = etCache.get(lineCode);
     if (!c) etCache.set(lineCode, (c = { journeys: new Map(), tried: o.etTried?.get(lineCode) || 0 }));
     if (c.pending) return c.pending;
-    if (c.tried && Date.now() - c.tried < slowed(o.etMinS) * 1000 * backoffFactor('et')) return Promise.resolve();
+    // the last-call time survives reloads but the data doesn't: after a reload, load once right away
+    // (unless that last call was under a minute ago, so reload loops can't burn the quota)
+    const etWait = c.at ? slowed(o.etMinS) : 60;
+    if (c.tried && Date.now() - c.tried < etWait * 1000 * backoffFactor('et')) return Promise.resolve();
     if (remaining('et') <= 0) return Promise.resolve();
     c.tried = Date.now();
     o.etTried?.set(lineCode, c.tried);
@@ -274,7 +277,8 @@ export function createEngine(opts) {
     .replace(/\s+/g, ' ').trim();
   function fetchAlerts() {
     if (dis.pending) return dis.pending;
-    if (dis.tried && Date.now() - dis.tried < slowed(o.alertsMinS) * 1000 * backoffFactor('dis')) return Promise.resolve();
+    const disWait = dis.at ? slowed(o.alertsMinS) : 60; // first load after a reload: right away (see fetchJourneys)
+    if (dis.tried && Date.now() - dis.tried < disWait * 1000 * backoffFactor('dis')) return Promise.resolve();
     if (remaining('dis') <= 0) return Promise.resolve();
     dis.tried = Date.now();
     o.etTried?.set('_alerts', dis.tried);
@@ -421,6 +425,7 @@ export function createEngine(opts) {
       nextRefreshSeconds: Math.round(minInterval() / 1000),
       error: c.err || null,
       alerts,
+      alertsError: o.alerts && o.alertsMinS > 0 ? dis.err : null,
       departures,
     };
   }
