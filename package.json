@@ -1,0 +1,12 @@
+{
+  "name": "rer-ecran",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RER A/B platform departure screens (IDFM PRIM real-time), rotating queue",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "stations": "node scripts/build-stations.mjs"
+  },
+  "engines": { "node": ">=18" }
+}

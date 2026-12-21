@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Écran quai RER</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<main id="screen" class="screen">
+  <!-- RATP-style screen (light): header + list -->
+  <header class="r-top">
+    <div class="r-badges"><span class="r-rer" id="rMode">RER</span><span class="r-line" id="rLine">A</span></div>
+    <div class="r-title" id="rTitle"></div>
+    <div class="r-clock" id="rClock"></div>
+  </header>
+  <section class="r-list" id="rList"></section>
+
+  <!-- dark screen: header + big first train + rows -->
+  <header class="top">
+    <div class="line-badge" id="badge">A</div>
+    <div class="top-text">
+      <div class="station" id="station">—</div>
+      <div class="filter" id="filter"></div>
+    </div>
+    <div class="clock" id="clock">--:--</div>
+  </header>
+
+  <section class="first" id="first"><div class="f-left" id="fLeft"></div><div class="f-right" id="fRight"></div></section>
+  <section class="rows" id="rows"></section>
+
+  <footer class="bottom">
+    <div class="queue" id="queue"></div>
+    <div class="meta" id="meta"></div>
+    <button class="gear fs" id="fullscreen" title="Full screen (F)" aria-label="Full screen">
+      <svg class="fs-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+      <svg class="fs-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg>
+    </button>
+    <button class="gear" id="openSettings" title="Settings (S)" aria-label="Settings">⚙</button>
+  </footer>
+  <div class="progress"><div id="progress"></div></div>
+</main>
+
+<aside id="settings" class="settings" hidden>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Screen queue</h2>
+      <button id="closeSettings" class="x" title="Close (Esc)">×</button>
+    </div>
+    <p class="hint">The screens rotate in this order. ← → switch screens, Space pauses, S opens settings, F goes full screen.</p>
+
+    <div id="queueList" class="queue-list"></div>
+
+    <fieldset class="add">
+      <legend>Add a screen</legend>
+      <label>Line
+        <select id="addLine"></select>
+      </label>
+      <label class="grow">Station
+        <input id="addStation" list="stationList" placeholder="Type a station…" autocomplete="off">
+        <datalist id="stationList"></datalist>
+      </label>
+      <button id="addBtn" class="primary">Add</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Rotation</legend>
+      <label>Seconds per screen <input id="dwell" type="number" min="3" max="600" step="1"></label>
+      <label><input id="secondsClock" type="checkbox"> Show seconds on clock</label>
+    </fieldset>
+
+    <fieldset id="apiBox">
+      <legend>PRIM API key</legend>
+      <p class="hint" id="apiHint">Live times need a free key from <a href="https://prim.iledefrance-mobilites.fr" target="_blank" rel="noopener">prim.iledefrance-mobilites.fr</a> (create an account, then subscribe to the real-time APIs). The key is kept only in this browser and is never put in shared links. Without a key the screens show demo data.</p>
+      <label class="grow">Key <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="paste your PRIM key"></label>
+      <label>Calls per day <input id="apiQuota" type="number" min="50" max="1000000" step="1"></label>
+      <label class="grow">Active hours, Paris time <input id="apiHours" placeholder="all day, or 06:30-09:30,17:00-20:00"></label>
+      <button id="apiSave" class="primary">Save</button>
+      <button id="apiClear">Forget key</button>
+    </fieldset>
+
+    <div class="panel-foot">
+      <span id="status"></span>
+      <button id="copyLink">Copy link to this queue</button>
+    </div>
+  </div>
+</aside>
+
+<template id="itemTpl">
+  <div class="qitem">
+    <div class="qitem-main">
+      <span class="mini-badge"></span>
+      <strong class="qname"></strong>
+      <span class="qmove">
+        <button data-act="up" title="Move up">▲</button>
+        <button data-act="down" title="Move down">▼</button>
+        <button data-act="del" title="Remove">✕</button>
+      </span>
+    </div>
+    <div class="qitem-opts">
+      <label class="wide">Direction <select data-k="direction"><option value="">Both directions</option></select></label>
+      <div class="wide multi">
+        <span class="multi-label">Destinations <em>(none ticked = all)</em></span>
+        <div class="chips" data-multi="destinations"></div>
+      </div>
+      <div class="wide multi">
+        <span class="multi-label">Platforms (voie) <em>(none ticked = all)</em></span>
+        <div class="chips" data-multi="platforms"></div>
+      </div>
+      <label>Time style
+        <select data-k="timeStyle">
+          <option value="min">Minutes ("3 min")</option>
+          <option value="clock">Clock ("14:32")</option>
+        </select>
+      </label>
+      <label>Trains shown <input data-k="rows" type="number" min="2" max="12"></label>
+      <label>Look
+        <select data-k="theme">
+          <option value="ratp">RATP platform (light)</option>
+          <option value="dark">Dark, big first train</option>
+        </select>
+      </label>
+      <label>Served stations
+        <select data-k="stops">
+          <option value="auto">Auto (dark: yes, RATP: no)</option>
+          <option value="on">Show</option>
+          <option value="off">Hide</option>
+        </select>
+      </label>
+      <label class="wide">Header title (RATP look) <input data-k="title" type="text" placeholder="Auto: destinations in this direction"></label>
+    </div>
+  </div>
+</template>
+
+<script src="app.js" type="module"></script>
+</body>
+</html>
