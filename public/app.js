@@ -572,9 +572,8 @@ function bindUI() {
     const st = list.find((s) => s.name.toLowerCase() === q) || list.find((s) => s.name.toLowerCase().includes(q));
     if (!q || !st) { $('addStation').setCustomValidity('Unknown station on this line'); $('addStation').reportValidity(); return; }
     $('addStation').setCustomValidity('');
-    // RER A/B: RATP-style screens; RER C/D/E and Transilien stations mostly have SNCF screens (dark, clock times)
-    const ratp = line === 'A' || line === 'B';
-    state.screens.push({ line, stop: st.id, name: st.name, direction: '', platform: '', destinations: [], platforms: [], timeStyle: ratp ? 'min' : 'clock', rows: 6, theme: ratp ? 'ratp' : 'dark', stops: 'auto', alerts: 'on', title: '' });
+    // every new screen starts as the RATP platform screen (light, minutes); the dark look is an option per screen
+    state.screens.push({ line, stop: st.id, name: st.name, direction: '', platform: '', destinations: [], platforms: [], timeStyle: 'min', rows: 6, theme: 'ratp', stops: 'auto', alerts: 'on', title: '' });
     $('addStation').value = '';
     save(); renderQueueList(); go(state.screens.length - 1);
   };

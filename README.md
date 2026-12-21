@@ -47,8 +47,7 @@ Under the timers, a table shows the **estimated calls per day for each API** wit
 
 ## Lines and looks
 
-- **RER A/B** screens default to the **RATP look** (light, minutes in black/yellow boxes), as at Châtelet.
-- **RER C/D/E and Transilien** stations mostly have SNCF screens, so new screens for those lines default to the **dark look with clock times** (12:46). Both looks can be switched per screen.
+- New screens on every line start with the **RATP look** (light, minutes in black/yellow boxes), as at Châtelet. Each screen can be switched to the **dark look** (big first train with its served stations) and to clock times (12:46) in settings.
 - On SNCF lines the full train label is a train number (147402), so the RATP look shows the 4-letter mission code (ELBA) instead.
 - SNCF stations announce the voie about 20 min before departure. Until then PRIM sends "unknown" and no voie is shown.
 - Mission codes, served stations, delays and cancellations work the same on all lines. The served-stations list comes from what has been learned so far (`public/data/missions.json`), so it fills in over the first hours of use on a new line.
